@@ -14,7 +14,9 @@ const sessionServerCertMap = new Map();
 function getWidevineChallengeLocal(licenseRequest, serverCert) {
     const session = new Session({
         deviceType: settings.device.deviceType,
-        privateKey: `-----BEGIN RSA PRIVATE KEY-----${settings.device.privateKey}-----END RSA PRIVATE KEY-----`,
+        signingKey: `-----BEGIN RSA PRIVATE KEY-----${settings.device.privateKey}-----END RSA PRIVATE KEY-----`,
+        decryptionKey: `-----BEGIN RSA PRIVATE KEY-----${settings.device.decryptionKey ?? settings.device.privateKey}-----END RSA PRIVATE KEY-----`,
+        dualKey: settings.device.version === 3,
         identifierBlob: Util.b64.decode(settings.device.clientId)
     });
 

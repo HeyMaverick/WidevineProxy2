@@ -6,7 +6,7 @@ Modifies the challenge before it reaches the web player and retrieves the decryp
 + User-friendly / GUI-based
 + Bypasses one-time tokens, hashes, and license wrapping
 + JavaScript native Widevine implementation
-+ Supports Widevine Device files and remote CDMs
++ Supports Widevine Device files (WVD v2 and v3) and remote CDMs
 + Key history and DRM status display
 + Manifest V3 compliant
 
@@ -42,6 +42,9 @@ If you only have a `device_client_id_blob` and `device_private_key`, run this co
 pywidevine create-device -k device_private_key -c device_client_id_blob -t "ANDROID" -l 3
 ```
 Open the dropdown and click `+ Choose File`, in the window that opens, click `Choose File` again and select the created `.wvd` file.
+
+#### WVD v3 (ChromeCDM 4.10.3112+)
+WVD v3 files are detected automatically from their header; there is no need to convert them to v2. A v3 device stores a separate signing key and session-key decryption key, and the extension uses Protocol Version 2.2 for it. Single-key WVD v2 devices keep using Protocol Version 2.1. Select or drop the `.wvd` file the same way as a v2 file.
 
 #### Remote Widevine CDM
 Open the dropdown and click `+ Choose File`, in the window that opens, click `Choose File` again and select the supplied `remote.json` file.

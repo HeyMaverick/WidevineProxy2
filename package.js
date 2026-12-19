@@ -21,6 +21,7 @@ const ignoreFiles = [
     "library/isolated/util.js",
     "library/main/build.js",
     "library/main/cmac.js",
+    "library/main/sha512.js",
     "library/main/forge.min.js",
     "library/main/license_protocol.min.js",
     "library/main/page_eme.js",

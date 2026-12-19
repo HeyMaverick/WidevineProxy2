@@ -15,6 +15,7 @@ const forge = read("forge.min.js");
 const protobuf = read("protobuf.min.js");
 const licenseProtocol = read("license_protocol.min.js");
 const cmac = stripEsm(read("cmac.js"));
+const sha512 = stripEsm(read("sha512.js"));
 const session = stripEsm(read("session.js"));
 const page_eme = stripEsm(read("page_eme.js"));
 const page_web = stripEsm(read("page_web.js"));
@@ -49,6 +50,8 @@ const bundle = [
   util,
   "/* ===== cmac.js ===== */",
   cmac,
+  "/* ===== sha512.js ===== */",
+  sha512,
   "/* ===== session.js ===== */",
   session,
   "/* ===== page_eme.js ===== */",
