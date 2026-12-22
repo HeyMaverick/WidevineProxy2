@@ -6,6 +6,21 @@ export class Util {
         encode: b => btoa(String.fromCharCode(...new Uint8Array(b)))
     };
 
+    static isMixStream2Url(url) {
+        return typeof url === "string" && /mix-stream2\.mpd(?:$|[?#])/i.test(url);
+    }
+
+    static mixStream2Key(url) {
+        if (!url)
+            return "";
+        try {
+            const parsed = new URL(url);
+            return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+        } catch (e) {
+            return String(url).split("?")[0].split("#")[0];
+        }
+    }
+
     static readWidevineDevice(b64Data) {
         const data = Util.b64.decode(b64Data);
         if (data.length < 7 || data[0] !== 0x57 || data[1] !== 0x56 || data[2] !== 0x44)

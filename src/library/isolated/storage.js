@@ -4,6 +4,55 @@ const handlers = new Map();
 const manifestUrls = new Map();
 const manifestHeaders = new Map();
 const emeStatuses = {};
+const seenMixStream2Urls = new Set();
+const EME_HANDSHAKE_START = new Set([
+    "EME_CREATE_MEDIA_KEYS",
+    "EME_CREATE_SESSION",
+    "EME_GENERATE_REQUEST",
+    "EME_LICENSE_REQUEST",
+]);
+
+let pendingDrmReset = false;
+let pendingDrmResetUrl = null;
+
+function resetEmeStatuses(url) {
+    for (const key of Object.keys(emeStatuses)) {
+        delete emeStatuses[key];
+    }
+    console.log("[WVP2]", "Resetting DRM status for mix-stream2.mpd handshake", url);
+    try {
+        chrome.runtime.sendMessage({
+            type: "EME_STATUS_RESET",
+            payload: { url }
+        }, () => {
+            void chrome.runtime.lastError;
+        });
+    } catch (e) {
+        // popup may be closed
+    }
+}
+
+function armDrmReset(url) {
+    if (!Util.isMixStream2Url(url))
+        return;
+
+    const key = Util.mixStream2Key(url);
+    if (!key || seenMixStream2Urls.has(key))
+        return;
+
+    seenMixStream2Urls.add(key);
+    pendingDrmReset = true;
+    pendingDrmResetUrl = url;
+    console.log("[WVP2]", "mix-stream2.mpd captured, DRM status will reset on next EME handshake", url);
+}
+
+function consumePendingDrmReset() {
+    if (!pendingDrmReset)
+        return;
+    pendingDrmReset = false;
+    resetEmeStatuses(pendingDrmResetUrl);
+    pendingDrmResetUrl = null;
+}
 
 function onMessage(type, handler) {
     handlers.set(type, handler);
@@ -49,9 +98,32 @@ onMessage("SETTINGS", async _ => {
     }
 });
 
+async function attachManifestToStoredKeys(pageUrl, manifest) {
+    if (!pageUrl || !manifest || !manifest.url)
+        return;
+
+    const all = await chrome.storage.local.get(null);
+    const patch = {};
+    for (const [key, entry] of Object.entries(all)) {
+        if (!entry || typeof entry !== "object" || entry.url !== pageUrl)
+            continue;
+        const mans = Array.isArray(entry.manifests) ? entry.manifests : [];
+        if (mans.some((m) => m && m.url === manifest.url))
+            continue;
+        const next = { ...manifest };
+        if (manifestHeaders.has(next.url))
+            next.headers = manifestHeaders.get(next.url);
+        patch[key] = { ...entry, manifests: mans.concat(next) };
+    }
+    if (Object.keys(patch).length)
+        await chrome.storage.local.set(patch);
+}
+
 onMessage("MANIFEST_URL", async (data) => {
     const { url, tab_url } = data;
     delete data.tab_url;
+
+    armDrmReset(url);
 
     if (!manifestUrls.has(tab_url)) {
         manifestUrls.set(tab_url, [data]);
@@ -62,6 +134,8 @@ onMessage("MANIFEST_URL", async (data) => {
             manifestUrls.set(tab_url, elements);
         }
     }
+
+    await attachManifestToStoredKeys(tab_url, data);
 })
 
 onMessage("KEYS", async (data) => {
@@ -86,6 +160,8 @@ onMessage("KEYS", async (data) => {
 
 function onEmeStatusMessage(type) {
     onMessage(type, (data) => {
+        if (EME_HANDSHAKE_START.has(type))
+            consumePendingDrmReset();
         emeStatuses[type] = data;
         chrome.runtime.sendMessage({
             type: "EME_STATUS_REACTIVE",
@@ -144,6 +220,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === "MANIFEST_HEADERS") {
         const { url, headers } = message.payload;
         manifestHeaders.set(url, headers);
+        armDrmReset(url);
     } else if (message.type === "EME_STATUS_ACTIVE") {
         if (Object.keys(emeStatuses).length > 0) {
             sendResponse(emeStatuses);
