@@ -8,19 +8,53 @@ export class Util {
 
     static readWidevineDevice(b64Data) {
         const data = Util.b64.decode(b64Data);
+        if (data.length < 7 || data[0] !== 0x57 || data[1] !== 0x56 || data[2] !== 0x44)
+            throw new Error("Invalid WVD file: missing WVD magic");
+
+        const version = data[3];
         const deviceType = data[4];
         let base = 7;
 
-        const keyLen = (data[base++] << 8) | data[base++];
-        const key = data.subarray(base, base + keyLen);
-        base += keyLen;
-        const idLen = (data[base++] << 8) | data[base++];
-        const id = data.subarray(base, base + idLen);
+        const readBlob = () => {
+            if (base + 2 > data.length)
+                throw new Error("Invalid WVD file: truncated length");
+            const len = (data[base++] << 8) | data[base++];
+            if (base + len > data.length)
+                throw new Error("Invalid WVD file: truncated data");
+            const blob = data.subarray(base, base + len);
+            base += len;
+            return blob;
+        };
 
-        return {
-            deviceType: deviceType,
-            privateKey: Util.b64.encode(key),
-            clientId: Util.b64.encode(id)
+        if (version === 3) {
+            // WVD v3 (ChromeCDM 4.10.3112+): signing key, decryption key, client ID
+            const signingKey = readBlob();
+            const decryptionKey = readBlob();
+            const id = readBlob();
+
+            return {
+                version: version,
+                deviceType: deviceType,
+                privateKey: Util.b64.encode(signingKey),
+                decryptionKey: Util.b64.encode(decryptionKey),
+                clientId: Util.b64.encode(id)
+            }
         }
+
+        if (version === 2) {
+            // WVD v2: single private key, client ID
+            const key = readBlob();
+            const id = readBlob();
+
+            return {
+                version: version,
+                deviceType: deviceType,
+                privateKey: Util.b64.encode(key),
+                decryptionKey: Util.b64.encode(key),
+                clientId: Util.b64.encode(id)
+            }
+        }
+
+        throw new Error(`Unsupported WVD version ${version}`);
     }
 }

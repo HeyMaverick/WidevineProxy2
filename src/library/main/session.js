@@ -1,8 +1,9 @@
 import "./forge.min.js";
 import { AES_CMAC } from "./cmac.js"
+import { sha512 } from "./sha512.js";
 import { Util } from "./util.js"
 
-const { ClientIdentification, DrmCertificate, EncryptedClientIdentification, License, LicenseRequest,
+const { DrmCertificate, EncryptedClientIdentification, License, LicenseRequest,
     SignedDrmCertificate, SignedMessage, ProtocolVersion } = protobuf.roots.default.license_protocol;
 
 const WIDEVINE_ROOT_PUBLIC_KEY = new Uint8Array([
@@ -28,8 +29,13 @@ const WIDEVINE_ROOT_PUBLIC_KEY = new Uint8Array([
 export class Session {
     constructor(contentDecryptionModule) {
         this._deviceType = contentDecryptionModule.deviceType;
-        this._devicePrivateKey = forge.pki.privateKeyFromPem(contentDecryptionModule.privateKey)
-        this._identifierBlob = ClientIdentification.decode(contentDecryptionModule.identifierBlob)
+
+        const signingKey = contentDecryptionModule.signingKey ?? contentDecryptionModule.privateKey;
+        const decryptionKey = contentDecryptionModule.decryptionKey ?? signingKey;
+        this._signingKey = forge.pki.privateKeyFromPem(signingKey);
+        this._decryptionKey = forge.pki.privateKeyFromPem(decryptionKey);
+        this._dualKey = contentDecryptionModule.dualKey ?? (decryptionKey !== signingKey);
+        this._identifierBytes = new Uint8Array(contentDecryptionModule.identifierBlob);
     }
 
     setServiceCertificate(serviceCertificate) {
@@ -69,17 +75,11 @@ export class Session {
         delete licenseRequest.encryptedClientId;
         delete licenseRequest.clientId;
 
-        if (!!encryptClientId) {
-            if (this._serviceCertificate) {
-                licenseRequest.encryptedClientId = this._encryptClientIdentification(
-                    this._identifierBlob,
-                    this._serviceCertificate
-                );
-            } else {
-                licenseRequest.clientId = this._identifierBlob;
-            }
-        } else {
-            licenseRequest.clientId = this._identifierBlob;
+        if (!!encryptClientId && this._serviceCertificate) {
+            licenseRequest.encryptedClientId = this._encryptClientIdentification(
+                this._identifierBytes,
+                this._serviceCertificate
+            );
         }
 
         const isAndroid = this._deviceType === 2;
@@ -88,10 +88,32 @@ export class Session {
             : this.generateGenericIdentifier();
 
         licenseRequest.contentId.widevinePsshData.requestId = requestId;
-        licenseRequest.protocolVersion = ProtocolVersion.VERSION_2_1;
+        licenseRequest.protocolVersion = this._dualKey
+            ? ProtocolVersion.VERSION_2_2
+            : ProtocolVersion.VERSION_2_1;
 
-        this._licenseRequest = LicenseRequest.encode(licenseRequest).finish();
+        let encodedRequest = LicenseRequest.encode(licenseRequest).finish();
+        if (!licenseRequest.encryptedClientId) {
+            // Insert the raw ClientIdentification bytes so protobuf.js does not
+            // drop fields it does not know (ChromeCDM 4.10+ adds new capabilities).
+            const writer = protobuf.Writer.create();
+            writer.uint32(10).bytes(this._identifierBytes);
+            const clientIdField = writer.finish();
+            this._licenseRequest = new Uint8Array(clientIdField.length + encodedRequest.length);
+            this._licenseRequest.set(clientIdField, 0);
+            this._licenseRequest.set(encodedRequest, clientIdField.length);
+        } else {
+            this._licenseRequest = encodedRequest;
+        }
         this._psshData = licenseRequest.contentId.widevinePsshData.psshData[0];
+
+        // Protocol 2.2 (WVD v3 dual-key) signs and derives keys from
+        // SHA512(LicenseRequest) instead of the raw serialized request.
+        let requestHash = this._licenseRequest;
+        if (this._dualKey) {
+            requestHash = sha512(this._licenseRequest);
+        }
+        this._requestHash = requestHash;
 
         const pss = forge.pss.create({
             md: forge.md.sha1.create(),
@@ -100,10 +122,10 @@ export class Session {
         });
 
         const md = forge.md.sha1.create();
-        md.update(Util.utf8.decode(this._licenseRequest), "raw");
+        md.update(Util.utf8.decode(this._requestHash), "raw");
 
         signedMessage.msg = this._licenseRequest;
-        signedMessage.signature = Util.utf8.encode(this._devicePrivateKey.sign(md, pss));
+        signedMessage.signature = Util.utf8.encode(this._signingKey.sign(md, pss));
 
         return {
             licenseRequest: SignedMessage.encode(signedMessage).finish(),
@@ -128,7 +150,7 @@ export class Session {
             throw new Error("the license does not contain a signature")
         }
 
-        const sessionKey = this._devicePrivateKey.decrypt(
+        const sessionKey = this._decryptionKey.decrypt(
             Util.utf8.decode(signedMessage.sessionKey),
             "RSA-OAEP",
             {
@@ -140,13 +162,13 @@ export class Session {
         const encKeyBase = new Uint8Array([
             ...Util.utf8.encode("ENCRYPTION"),
             ...new Uint8Array([0x00]),
-            ...this._licenseRequest,
+            ...this._requestHash,
             ...new Uint8Array([0x00, 0x00, 0x00, 0x80])
         ])
         const authKeyBase = new Uint8Array([
             ...Util.utf8.encode("AUTHENTICATION"),
             ...new Uint8Array([0x00]),
-            ...this._licenseRequest,
+            ...this._requestHash,
             ...new Uint8Array([0x00, 0x00, 0x02, 0x00])
         ])
 
@@ -193,11 +215,22 @@ export class Session {
                     iv: Util.utf8.decode(keyContainer.iv)
                 })
                 decipher.update(forge.util.createBuffer(keyContainer.key))
-                decipher.finish()
+                // Disable forge's automatic PKCS#7 unpad. Some license servers
+                // send an unpadded 16-byte key as a single AES-CBC block.
+                decipher.finish(() => true)
+
+                let decryptedKey = decipher.output.data;
+                if (keyContainer.key.length > 16) {
+                    const padLength = decryptedKey.charCodeAt(decryptedKey.length - 1);
+                    if (padLength >= 1 && padLength <= 16 &&
+                        decryptedKey.endsWith(String.fromCharCode(padLength).repeat(padLength))) {
+                        decryptedKey = decryptedKey.slice(0, -padLength);
+                    }
+                }
 
                 return {
                     kid: keyContainer.id.length !== 0 ? forge.util.bytesToHex(keyContainer.id) : "00000000000000000000000000000000",
-                    k: forge.util.bytesToHex(Util.utf8.encode(decipher.output.data))
+                    k: forge.util.bytesToHex(Util.utf8.encode(decryptedKey))
                 }
             }
         })
@@ -208,7 +241,7 @@ export class Session {
         return valid_containers;
     }
 
-    _encryptClientIdentification(clientIdentification, signedServiceCertificate) {
+    _encryptClientIdentification(identifierBytes, signedServiceCertificate) {
         if (!signedServiceCertificate.drmCertificate) {
             throw new Error("the service certificate does not contain an actual certificate")
         }
@@ -229,9 +262,7 @@ export class Session {
             iv: iv
         })
         cipher.update(
-            forge.util.createBuffer(
-                ClientIdentification.encode(clientIdentification).finish()
-            )
+            forge.util.createBuffer(identifierBytes)
         )
         cipher.finish()
         const rawEncryptedClientIdentification = Util.utf8.encode(cipher.output.data)
